@@ -264,6 +264,26 @@ earlier version of Wine. This can be done as follows:
   `IgnorePkg` field in `/etc/pacman.conf` and it won't be updated again
   automatically.
 
+### Installing this fork from source
+
+The setup script installs the build dependencies, builds yabridge and
+yabridgectl, installs them to `~/.local/share/yabridge`, and then sets up the
+plugins from the default Wine prefix. It supports distros using `apt`, `dnf`,
+`zypper`, or `pacman`, and asks before installing packages or replacing an
+existing yabridge installation:
+
+```shell
+git clone https://github.com/superarsenic/yabridge.git
+cd yabridge
+./tools/setup.sh
+```
+
+Rerun the script after pulling new changes, and add `--clean` after upgrading
+Wine. Use `--with-32bit` to also build the [bitbridge](#bitbridge),
+`--uninstall` to remove the files again, and `--help` to see all options. If you
+have installed yabridge through your distro's package manager, then you'll need
+to remove that package first.
+
 ### Installing a development build
 
 If you want to try to a development version of yabridge, then you can do so as

@@ -16,6 +16,11 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   run after upgrading yabridge may result in old leftover plugin files in
   `~/.vst/yabridge` or `~/.vst3/yabridge` that need to be manually removed.
 
+### Added
+
+- Added `tools/setup.sh`, a script that installs the build dependencies, builds
+  yabridge and yabridgectl from source, and sets them up for the current user.
+
 ### Fixed
 
 - Windows plugins with upper or mixed case file extensions, such as `Foo.DLL` and
