@@ -18,6 +18,10 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Fixed a potential crash when `wine --version` does not print anything.
+- Fixed a small memory leak every time yabridge launches a Wine process.
+- `frame_rate` values in `yabridge.toml` that are not positive, finite numbers
+  are now reported as invalid and ignored instead of being used as is.
 - Fixed a compatibility issue with **Wine 9.22** and above that caused mouse
   clicks in plugin GUIs to not register properly. A massive thanks to
   [@rbernon](https://github.com/rbernon),
