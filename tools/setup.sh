@@ -365,7 +365,7 @@ sync_plugins() {
 }
 
 print_hints() {
-  local memlock realtime
+  local memlock realtime prefix=${WINEPREFIX:-$HOME/.wine}
   memlock=$(ulimit -H -l)
   realtime=$(ulimit -H -r)
   if [[ $EUID -ne 0 && ($realtime == 0 || ($memlock != unlimited && $memlock -lt 262144)) ]]; then
@@ -373,6 +373,10 @@ print_hints() {
   fi
   if [[ :$PATH: != *":$bin_dir:"* ]]; then
     warn "'$bin_dir' is not in your PATH, run yabridgectl as '$install_dir/yabridgectl' or add it."
+  fi
+
+  if $with_32bit && [[ -d $prefix/drive_c/windows && -z $(ls -A "$prefix/drive_c/windows/syswow64" 2>/dev/null) ]]; then
+    warn "The Wine prefix in '$prefix' has no 32-bit support yet, so 32-bit plugins will not load. Run 'wineboot -u' to add it."
   fi
 
   info "Done. After installing new plugins, run: yabridgectl sync"
