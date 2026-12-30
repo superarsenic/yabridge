@@ -29,6 +29,8 @@ use crate::config::{
 use crate::symbols::parse_pe32_binary;
 use crate::util::get_file_type;
 
+pub const MODULEINFO_FILE_NAME: &str = "moduleinfo.json";
+
 /// Stores the results from searching through a directory. We'll search for Windows VST2 plugin
 /// `.dll` files, Windows VST3 plugin modules, and native Linux `.so` files inside of a directory.
 /// These `.so` files are kept track of so we can report the current installation status of VST2
@@ -232,17 +234,22 @@ impl Vst3Module {
         }
     }
 
-    /// Return the path to the Windows plugin's `moduleinfo.json` file if this is a bundle-style
-    /// plugin and the plugin has one. This file would need to be rewritten using
-    /// `ModuleInfo::rewrite_uid_byte_orders()` first.
-    pub fn original_moduleinfo_path(&self) -> Option<PathBuf> {
+    pub fn moduleinfo_paths(&self) -> Vec<(PathBuf, PathBuf)> {
         match &self.module {
             Vst3ModuleType::Bundle(bundle_home) => {
-                let mut path = bundle_home.join("Contents");
-                path.push("moduleinfo.json");
-                if path.exists() { Some(path) } else { None }
+                let original_contents = bundle_home.join("Contents");
+                let target_contents = self.target_bundle_home().join("Contents");
+
+                [
+                    Path::new(MODULEINFO_FILE_NAME).to_path_buf(),
+                    Path::new("Resources").join(MODULEINFO_FILE_NAME),
+                ]
+                .into_iter()
+                .map(|path| (original_contents.join(&path), target_contents.join(&path)))
+                .filter(|(original_path, _)| original_path.exists())
+                .collect()
             }
-            Vst3ModuleType::Legacy(_) => None,
+            Vst3ModuleType::Legacy(_) => Vec::new(),
         }
     }
 
@@ -309,15 +316,6 @@ impl Vst3Module {
         let mut path = self.target_bundle_home();
         path.push("Contents");
         path.push("Resources");
-        path
-    }
-
-    /// If the Windows VST3 plugin had a `moduleinfo.json` file, then it should be translated using
-    /// `ModuleInfo::rewrite_uid_byte_orders()` and then written to this path.
-    pub fn target_moduleinfo_path(&self) -> PathBuf {
-        let mut path = self.target_bundle_home();
-        path.push("Contents");
-        path.push("moduleinfo.json");
         path
     }
 
@@ -402,7 +400,7 @@ impl SearchResults {
         &self,
         config: &Config,
         files: Option<&YabridgeFiles>,
-    ) -> BTreeMap<PathBuf, (&Plugin, Option<NativeFile>)> {
+    ) -> BTreeMap<(PathBuf, LibArchitecture), (&Plugin, Option<NativeFile>)> {
         let so_files: HashMap<&Path, &NativeFile> = self
             .so_files
             .iter()
@@ -418,33 +416,38 @@ impl SearchResults {
                     // similarly named `.so` file right next to the plugin `.dll` file
                     match config.vst2_location {
                         crate::config::Vst2InstallationLocation::Centralized => (
-                            vst2_plugin.path.clone(),
+                            (vst2_plugin.path.clone(), vst2_plugin.architecture),
                             (
                                 plugin,
                                 get_file_type(vst2_plugin.centralized_native_target()),
                             ),
                         ),
                         crate::config::Vst2InstallationLocation::Inline => {
-                            match so_files.get(vst2_plugin.inline_native_target().as_path()) {
-                                Some(&file_type) => {
-                                    (vst2_plugin.path.clone(), (plugin, Some(file_type.clone())))
-                                }
-                                None => (vst2_plugin.path.clone(), (plugin, None)),
-                            }
+                            let status = so_files
+                                .get(vst2_plugin.inline_native_target().as_path())
+                                .map(|&file_type| file_type.clone());
+
+                            (
+                                (vst2_plugin.path.clone(), vst2_plugin.architecture),
+                                (plugin, status),
+                            )
                         }
                     }
                 }
                 // We have not stored the paths to the corresponding `.so` files yet for VST3
                 // modules because they are not in any of the directories we're indexing
                 Plugin::Vst3(vst3_module) => (
-                    vst3_module.original_path().to_owned(),
+                    (
+                        vst3_module.original_path().to_owned(),
+                        vst3_module.architecture,
+                    ),
                     (
                         plugin,
                         get_file_type(vst3_module.target_native_module_path(files)),
                     ),
                 ),
                 Plugin::Clap(clap_plugin) => (
-                    clap_plugin.path.clone(),
+                    (clap_plugin.path.clone(), clap_plugin.architecture),
                     (plugin, get_file_type(clap_plugin.native_target())),
                 ),
             })

@@ -45,6 +45,19 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 - Similarly, popups should no longer spuriously appear in the wrong placeo n
   screen. This mostly affected _MeldaProduction_ plugin
 
+- Fixed `yabridgectl sync` not converting the class IDs in `moduleinfo.json`
+  files stored in a VST3 bundle's `Contents/Resources` directory. This is where
+  VST3 SDK 3.7.8 and later place the file, and hosts reading it would see class
+  IDs that did not match those of the bridged plugin.
+- Fixed `yabridgectl sync --prune` following the symlinked `Resources` directory
+  of a bridged VST3 plugin. If that directory contained another directory with a
+  `.vst3` extension, then the original would be deleted from the Wine prefix.
+- Fixed `yabridgectl sync` crashing on `moduleinfo.json` files with class IDs
+  containing non-ASCII characters.
+- `yabridgectl sync` no longer rewrites unchanged `moduleinfo.json` files.
+- `yabridgectl status` now lists both versions of VST3 bundles containing 32-bit
+  and 64-bit versions of the same plugin.
+
 ### Removed
 
 - The `editor_xembed` compatibility option has been removed. This option hasn't

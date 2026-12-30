@@ -75,6 +75,12 @@ pub fn read_to_string<P: AsRef<Path>>(path: P) -> Result<String> {
         .with_context(|| format!("Could not read file '{}'", path.as_ref().display()))
 }
 
+pub fn read_dir<P: AsRef<Path>>(path: P) -> Result<Vec<fs::DirEntry>> {
+    fs::read_dir(&path)
+        .and_then(|entries| entries.collect())
+        .with_context(|| format!("Could not read directory '{}'", path.as_ref().display()))
+}
+
 /// Wrapper around [`std::fs::remove_dir_all()`](std::fs::remove_dir_all) with a human readable
 /// error message.
 pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> Result<()> {

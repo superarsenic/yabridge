@@ -22,14 +22,14 @@ use colored::Colorize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 use crate::config::{
     CLAP_CHAINLOADER_NAME, Config, VST2_CHAINLOADER_NAME, VST3_CHAINLOADER_NAME,
     Vst2InstallationLocation, YABRIDGE_HOST_32_EXE_NAME, YABRIDGE_HOST_EXE_NAME, YabridgeFiles,
     yabridge_clap_home, yabridge_vst2_home, yabridge_vst3_home,
 };
-use crate::files::{self, ClapPlugin, NativeFile, Plugin, Vst2Plugin};
+use crate::files::{self, ClapPlugin, MODULEINFO_FILE_NAME, NativeFile, Plugin, Vst2Plugin};
 use crate::util::{self, get_file_type};
 use crate::util::{verify_external_dependencies, verify_path_setup, verify_wine_setup};
 use crate::vst3_moduleinfo::ModuleInfo;
@@ -170,7 +170,7 @@ pub fn show_status(config: &Config) -> Result<()> {
         // be added both with and without a trailing slash
         println!("\n{}", path.join("").display());
 
-        for (plugin_path, (plugin, status)) in
+        for ((plugin_path, _), (plugin, status)) in
             search_results.installation_status(config, files.as_ref().ok())
         {
             let plugin_type = match plugin {
@@ -540,48 +540,25 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     // TODO: Also symlink presets, but this is a bit more involved. See
                     //       https://developer.steinberg.help/display/VST/Preset+Locations
                     if let Some(original_resources_dir) = module.original_resources_dir() {
-                        let target_resources_dir = module.target_resources_dir();
-
-                        install_file(
-                            false,
-                            InstallationMethod::Symlink,
+                        managed_vst3_bundle_files.extend(install_resources_dir(
                             &original_resources_dir,
-                            None,
-                            &target_resources_dir,
-                        )?;
-                        managed_vst3_bundle_files.insert(target_resources_dir);
+                            &module.target_resources_dir(),
+                        )?);
                     }
 
                     // If the plugin has a VST 3.7.10 moduleinfo file, then we'll rewrite the byte
                     // orders of the class IDs stored within the file and then write it to the
                     // bridged VST3 bundle.
                     // https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical+Documentation/VST+Module+Architecture/ModuleInfo-JSON.html
-                    if let Some(original_moduleinfo_path) = module.original_moduleinfo_path() {
-                        let target_moduleinfo_path = module.target_moduleinfo_path();
-
-                        let result = util::read_to_string(&original_moduleinfo_path)
-                            .and_then(|module_info_json| {
-                                serde_jsonrc::from_str(&module_info_json)
-                                    .context("Could not parse JSON file")
-                            })
-                            .and_then(|mut module_info: ModuleInfo| {
-                                module_info.rewrite_uid_byte_orders()?;
-                                Ok(module_info)
-                            })
-                            .and_then(|converted_module_info| {
-                                let converted_json =
-                                    serde_jsonrc::to_string_pretty(&converted_module_info)
-                                        .context("Could not format JSON file")?;
-                                util::write(&target_moduleinfo_path, converted_json)
-                            });
-                        match result {
-                            Ok(_) => {
-                                managed_vst3_bundle_files.insert(target_moduleinfo_path);
+                    for (original_path, target_path) in module.moduleinfo_paths() {
+                        match install_moduleinfo(&original_path, &target_path) {
+                            Ok(()) => {
+                                managed_vst3_bundle_files.insert(target_path);
                             }
                             Err(error) => {
                                 eprintln!(
                                     "Error converting '{}', skipping...\n{}",
-                                    original_moduleinfo_path.display(),
+                                    original_path.display(),
                                     error
                                 );
                             }
@@ -719,24 +696,6 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                 None
             }
         });
-    let installed_vst3_bundles = WalkDir::new(vst3_home)
-        .follow_links(true)
-        .same_file_system(true)
-        .into_iter()
-        .filter_entry(|entry| entry.file_type().is_dir())
-        .filter_map(|e| {
-            let path = match e {
-                Ok(entry) => entry.path().to_owned(),
-                Err(err) => err.path()?.to_owned(),
-            };
-
-            if path.extension()?.to_str()? == "vst3" {
-                Some(path)
-            } else {
-                None
-            }
-        });
-
     orphan_files.extend(centralized_vst2_files.filter_map(|path| {
         if known_centralized_vst2_files.contains(&path) {
             None
@@ -751,7 +710,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
             get_file_type(path)
         }
     }));
-    for bundle_path in installed_vst3_bundles {
+    for bundle_path in installed_vst3_bundles(&vst3_home) {
         match known_centralized_vst3_files.get(&bundle_path) {
             None => orphan_files.push(NativeFile::Directory(bundle_path)),
             Some(managed_vst3_bundle_files) => {
@@ -915,4 +874,186 @@ fn install_file(
     }
 
     Ok(true)
+}
+
+fn install_resources_dir(original_dir: &Path, target_dir: &Path) -> Result<Vec<PathBuf>> {
+    let target_type = get_file_type(target_dir.to_path_buf());
+
+    if !original_dir.join(MODULEINFO_FILE_NAME).exists() {
+        if let Some(NativeFile::Directory(path)) = target_type {
+            util::remove_dir_all(path)?;
+        }
+        install_file(
+            false,
+            InstallationMethod::Symlink,
+            original_dir,
+            None,
+            target_dir,
+        )?;
+
+        return Ok(vec![target_dir.to_path_buf()]);
+    }
+
+    if let Some(NativeFile::Symlink(path) | NativeFile::Regular(path)) = target_type {
+        util::remove_file(path)?;
+    }
+    util::create_dir_all(target_dir)?;
+
+    let mut installed_files = Vec::new();
+    for entry in util::read_dir(original_dir)? {
+        if entry.file_name() == MODULEINFO_FILE_NAME {
+            continue;
+        }
+
+        let target_path = target_dir.join(entry.file_name());
+        install_file(
+            false,
+            InstallationMethod::Symlink,
+            &entry.path(),
+            None,
+            &target_path,
+        )?;
+        installed_files.push(target_path);
+    }
+
+    Ok(installed_files)
+}
+
+fn install_moduleinfo(original_path: &Path, target_path: &Path) -> Result<()> {
+    let mut module_info: ModuleInfo = serde_jsonrc::from_str(&util::read_to_string(original_path)?)
+        .context("Could not parse JSON file")?;
+    module_info.rewrite_uid_byte_orders()?;
+    let converted_json =
+        serde_jsonrc::to_string_pretty(&module_info).context("Could not format JSON file")?;
+
+    match get_file_type(target_path.to_path_buf()) {
+        Some(NativeFile::Regular(path))
+            if fs::read(&path).is_ok_and(|json| json == converted_json.as_bytes()) =>
+        {
+            return Ok(());
+        }
+        Some(NativeFile::Symlink(path)) => util::remove_file(path)?,
+        _ => (),
+    }
+
+    util::write(target_path, converted_json)
+}
+
+fn installed_vst3_bundles(vst3_home: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    WalkDir::new(vst3_home)
+        .min_depth(1)
+        .follow_links(true)
+        .same_file_system(true)
+        .into_iter()
+        .filter_entry(|entry| entry.file_type().is_dir() && !is_inside_vst3_bundle(entry))
+        .filter_map(|entry| {
+            let path = match entry {
+                Ok(entry) => entry.into_path(),
+                Err(err) => err.path()?.to_owned(),
+            };
+
+            path.extension()
+                .is_some_and(|extension| extension == "vst3")
+                .then_some(path)
+        })
+}
+
+fn is_inside_vst3_bundle(entry: &DirEntry) -> bool {
+    entry.depth() > 1
+        && entry
+            .path()
+            .parent()
+            .and_then(|parent| parent.extension())
+            .is_some_and(|extension| extension == "vst3")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs as unix_fs;
+    use tempfile::TempDir;
+
+    const ORIGINAL_JSON: &str = r#"{"Classes":[{"CID":"00112233445566778899AABBCCDDEEFF"}]}"#;
+    const CONVERTED_CID: &str = "33221100554477668899AABBCCDDEEFF";
+
+    fn resources_fixture() -> (TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("original");
+        let target = root.path().join("target");
+        fs::create_dir_all(original.join("Snapshots")).unwrap();
+
+        (root, original, target)
+    }
+
+    #[test]
+    fn resources_without_moduleinfo_are_symlinked() {
+        let (_root, original, target) = resources_fixture();
+
+        let installed = install_resources_dir(&original, &target).unwrap();
+
+        assert_eq!(installed, vec![target.clone()]);
+        assert_eq!(target.read_link().unwrap(), original);
+    }
+
+    #[test]
+    fn existing_resources_symlink_is_replaced_without_touching_the_original() {
+        let (_root, original, target) = resources_fixture();
+        install_resources_dir(&original, &target).unwrap();
+        let original_json = original.join(MODULEINFO_FILE_NAME);
+        let target_json = target.join(MODULEINFO_FILE_NAME);
+        fs::write(&original_json, ORIGINAL_JSON).unwrap();
+
+        let installed = install_resources_dir(&original, &target).unwrap();
+        install_moduleinfo(&original_json, &target_json).unwrap();
+
+        assert_eq!(installed, vec![target.join("Snapshots")]);
+        assert!(!target.is_symlink());
+        assert_eq!(fs::read_to_string(&original_json).unwrap(), ORIGINAL_JSON);
+        assert!(
+            fs::read_to_string(&target_json)
+                .unwrap()
+                .contains(CONVERTED_CID)
+        );
+    }
+
+    #[test]
+    fn resources_directory_reverts_to_a_symlink() {
+        let (_root, original, target) = resources_fixture();
+        let original_json = original.join(MODULEINFO_FILE_NAME);
+        fs::write(&original_json, ORIGINAL_JSON).unwrap();
+        install_resources_dir(&original, &target).unwrap();
+        fs::remove_file(&original_json).unwrap();
+
+        install_resources_dir(&original, &target).unwrap();
+
+        assert_eq!(target.read_link().unwrap(), original);
+        assert!(original.join("Snapshots").is_dir());
+    }
+
+    #[test]
+    fn symlinked_moduleinfo_is_replaced_without_touching_the_original() {
+        let (_root, original, target) = resources_fixture();
+        let original_json = original.join(MODULEINFO_FILE_NAME);
+        fs::write(&original_json, ORIGINAL_JSON).unwrap();
+        unix_fs::symlink(&original_json, &target).unwrap();
+
+        install_moduleinfo(&original_json, &target).unwrap();
+
+        assert!(!target.is_symlink());
+        assert_eq!(fs::read_to_string(&original_json).unwrap(), ORIGINAL_JSON);
+    }
+
+    #[test]
+    fn bundle_search_does_not_follow_resources() {
+        let (root, original, _target) = resources_fixture();
+        fs::create_dir_all(original.join("Nested.vst3")).unwrap();
+        let home = root.path().join("home.vst3");
+        let bundle = home.join("Vendor/Foo.vst3");
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        unix_fs::symlink(&original, bundle.join("Contents/Resources")).unwrap();
+
+        let bundles: Vec<PathBuf> = installed_vst3_bundles(&home).collect();
+
+        assert_eq!(bundles, vec![bundle]);
+    }
 }

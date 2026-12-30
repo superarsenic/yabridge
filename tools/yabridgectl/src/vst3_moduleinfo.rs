@@ -87,6 +87,9 @@ fn decode_hex_uid(hex_uid: &str) -> Result<[u8; 16]> {
     if hex_uid.len() != 32 {
         anyhow::bail!("Incorrect UID hex string length: {hex_uid:?}");
     }
+    if !hex_uid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        anyhow::bail!("Invalid hexadecimal string: {hex_uid:?}");
+    }
 
     // `u8::from_str_radix` only works with str slices, and there's no way to iterate over strings
     // in str slices, so iterating over indices and manually slicing is the only solution ehre
@@ -126,4 +129,42 @@ fn rewrite_uid_byte_order(old_uid: &[u8; 16]) -> [u8; 16] {
     new_uid[7] = old_uid[6];
 
     new_uid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewriting_uids_swaps_the_com_fields() {
+        let mut module_info: ModuleInfo = serde_jsonrc::from_str(
+            r#"{
+                "Name": "Foo",
+                "Classes": [{"CID": "00112233445566778899AABBCCDDEEFF", "Name": "Foo",},],
+                "Compatibility": [{
+                    "New": "00112233445566778899AABBCCDDEEFF",
+                    "Old": ["FFEEDDCCBBAA99887766554433221100"],
+                }],
+            }"#,
+        )
+        .unwrap();
+
+        module_info.rewrite_uid_byte_orders().unwrap();
+
+        let mapping = &module_info.compatibility_mappings.as_ref().unwrap()[0];
+        assert_eq!(
+            module_info.classes[0].cid,
+            "33221100554477668899AABBCCDDEEFF"
+        );
+        assert_eq!(mapping.new, "33221100554477668899AABBCCDDEEFF");
+        assert_eq!(mapping.old, ["CCDDEEFFAABB88997766554433221100"]);
+        assert_eq!(module_info.other["Name"], "Foo");
+    }
+
+    #[test]
+    fn malformed_uids_are_rejected() {
+        assert!(decode_hex_uid("0011").is_err());
+        assert!(decode_hex_uid("+0112233445566778899AABBCCDDEEFF").is_err());
+        assert!(decode_hex_uid("0é112233445566778899AABBCCDDEEFF").is_err());
+    }
 }
