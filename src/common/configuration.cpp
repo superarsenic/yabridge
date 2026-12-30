@@ -17,6 +17,7 @@
 #include "configuration.h"
 
 #include <fnmatch.h>
+#include <cmath>
 #include <fstream>
 
 #include "toml++.h"
@@ -110,13 +111,19 @@ Configuration::Configuration(const fs::path& config_path,
                     invalid_options.emplace_back(key);
                 }
             } else if (key == "frame_rate") {
+                std::optional<float> parsed_frame_rate;
                 if (const auto parsed_value = value.as_floating_point()) {
-                    frame_rate = parsed_value->get();
+                    parsed_frame_rate = parsed_value->get();
                 } else if (const auto parsed_value = value.as_integer()) {
                     // For usability's sake we want to be a bit more lax than a
                     // normal TOML file would be and accept both floating point
                     // values and integers here
-                    frame_rate = parsed_value->get();
+                    parsed_frame_rate = parsed_value->get();
+                }
+
+                if (parsed_frame_rate && std::isfinite(*parsed_frame_rate) &&
+                    *parsed_frame_rate > 0) {
+                    frame_rate = parsed_frame_rate;
                 } else {
                     invalid_options.emplace_back(key);
                 }

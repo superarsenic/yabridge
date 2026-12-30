@@ -18,6 +18,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <utility>
 
 #include <dlfcn.h>
 #include <spawn.h>
@@ -208,10 +209,14 @@ Process::Handle::Handle(Handle&& o) noexcept
 }
 
 Process::Handle& Process::Handle::operator=(Handle&& o) noexcept {
-    o.detached_ = true;
+    if (this != &o) {
+        if (!detached_) {
+            terminate();
+        }
 
-    detached_ = o.detached_;
-    pid_ = o.pid_;
+        detached_ = std::exchange(o.detached_, true);
+        pid_ = o.pid_;
+    }
 
     return *this;
 }
@@ -269,6 +274,7 @@ Process::StringResult Process::spawn_get_stdout_line() const {
     pid_t child_pid = 0;
     const auto result = posix_spawnp(&child_pid, command_.c_str(), &actions,
                                      nullptr, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
 
     close(stdout_pipe_fds[1]);
     if (result == 2) {
@@ -294,7 +300,7 @@ Process::StringResult Process::spawn_get_stdout_line() const {
     } else {
         // `fgets()` returns the line feed, so we'll get rid of that
         std::string output_str(output.data());
-        if (output_str.back() == '\n') {
+        if (output_str.ends_with('\n')) {
             output_str.pop_back();
         }
 
@@ -396,6 +402,7 @@ Process::HandleResult Process::spawn_child_piped(
     pid_t child_pid = 0;
     const auto result = posix_spawnp(&child_pid, command_.c_str(), &actions,
                                      nullptr, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
 
     // We'll assign the read ends of the pipes to the Asio stream descriptors
     // passed to this function, even if launching the process failed.
@@ -442,6 +449,7 @@ Process::HandleResult Process::spawn_child_redirected(
     pid_t child_pid = 0;
     const auto result = posix_spawnp(&child_pid, command_.c_str(), &actions,
                                      nullptr, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
     if (result == 2) {
         return Process::CommandNotFound{};
     } else if (result != 0) {
