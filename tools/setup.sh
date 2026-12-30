@@ -376,7 +376,7 @@ print_hints() {
   fi
 
   if $with_32bit && [[ -d $prefix/drive_c/windows && -z $(ls -A "$prefix/drive_c/windows/syswow64" 2>/dev/null) ]]; then
-    warn "The Wine prefix in '$prefix' has no 32-bit support yet, so 32-bit plugins will not load. Run 'wineboot -u' to add it."
+    warn "The Wine prefix in '$prefix' was created without 32-bit support, so 32-bit plugins in it will not load. Install them to a new Wine prefix instead."
   fi
 
   info "Done. After installing new plugins, run: yabridgectl sync"
