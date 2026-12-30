@@ -529,7 +529,7 @@ pub fn do_sync(config: &mut Config, options: &SyncOptions) -> Result<()> {
                     install_file(
                         true,
                         InstallationMethod::Symlink,
-                        &module.original_module_path(),
+                        module.original_module_path(),
                         None,
                         &target_windows_module_path,
                     )?;

@@ -18,6 +18,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Windows plugins with upper or mixed case file extensions, such as `Foo.DLL` and
+  `Foo.VST3`, are no longer ignored by yabridgectl.
 - Fixed a potential crash when `wine --version` does not print anything.
 - Fixed a small memory leak every time yabridge launches a Wine process.
 - `frame_rate` values in `yabridge.toml` that are not positive, finite numbers

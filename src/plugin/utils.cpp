@@ -138,14 +138,29 @@ std::string PluginInfo::wine_version() const {
         result);
 }
 
+static fs::path find_vst2_library(const fs::path& native_library_path) {
+    fs::path expected_path(native_library_path);
+    expected_path.replace_extension(".dll");
+    if (fs::exists(expected_path)) {
+        return expected_path;
+    }
+
+    std::error_code error;
+    for (fs::directory_iterator it(expected_path.parent_path(), error), end;
+         !error && it != end; it.increment(error)) {
+        const fs::path& candidate = it->path();
+        if (candidate.stem() == expected_path.stem() &&
+            equals_case_insensitive(candidate.extension().string(), ".dll")) {
+            return candidate;
+        }
+    }
+
+    return expected_path;
+}
+
 fs::path find_plugin_library(const fs::path& this_plugin_path,
                              PluginType plugin_type,
                              bool prefer_32bit_vst3) {
-    // TODO: We only consider lower case extensions, and yabridgectl also
-    //       explicitly ignores upper and mixed case versions. Doing a case
-    //       insensitive version of this would involve checking each entry in
-    //       the directory listing. That's possible, but not something we're
-    //       doing right now.
     switch (plugin_type) {
         case PluginType::clap: {
             // CLAP uses the same file extension on all platforms, which is kind
@@ -182,8 +197,7 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
                 "a yabridge '.clap' file with the same name.");
         } break;
         case PluginType::vst2: {
-            fs::path plugin_path(this_plugin_path);
-            plugin_path.replace_extension(".dll");
+            const fs::path plugin_path = find_vst2_library(this_plugin_path);
             if (fs::exists(plugin_path)) {
                 // Also resolve symlinks here, to support symlinked .dll files
                 return fs::canonical(plugin_path);
@@ -193,8 +207,8 @@ fs::path find_plugin_library(const fs::path& this_plugin_path,
             // symlink, we'll also repeat this check after resolving that
             // symlink to support links to copies of `libyabridge-vst2.so` as
             // described in issue #3
-            fs::path alternative_plugin_path = fs::canonical(this_plugin_path);
-            alternative_plugin_path.replace_extension(".dll");
+            const fs::path alternative_plugin_path =
+                find_vst2_library(fs::canonical(this_plugin_path));
             if (fs::exists(alternative_plugin_path)) {
                 return fs::canonical(alternative_plugin_path);
             }
@@ -323,7 +337,7 @@ std::variant<OverridenWinePrefix, fs::path, DefaultWinePrefix> find_wine_prefix(
 }
 
 bool equals_case_insensitive(const std::string& a, const std::string& b) {
-    return std::equal(a.begin(), a.end(), b.begin(),
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
                       [](const char& a_char, const char& b_char) {
                           return std::tolower(a_char) == std::tolower(b_char);
                       });

@@ -112,6 +112,7 @@ pub struct Vst2Plugin {
 pub struct Vst3Module {
     /// The absolute path to the actual VST3 module and its type.
     pub module: Vst3ModuleType,
+    pub module_path: PathBuf,
     /// The architecture of the VST3 module.
     pub architecture: LibArchitecture,
     /// The subdirectory within the plugins directory the orignal module was in. If this could not
@@ -173,6 +174,7 @@ impl Vst2Plugin {
             .unwrap()
             .to_str()
             .expect("Plugin name contains invalid UTF-8");
+        let file_name = Path::new(file_name).with_extension("dll");
 
         match &self.subdirectory {
             Some(directory) => yabridge_vst2_home().join(directory).join(file_name),
@@ -207,18 +209,13 @@ impl Vst3Module {
         }
     }
 
-    /// Get the path to the actual `.vst3` module file.
-    pub fn original_module_path(&self) -> PathBuf {
-        match &self.module {
-            Vst3ModuleType::Legacy(path) => path.to_owned(),
-            Vst3ModuleType::Bundle(bundle_home) => {
-                let mut path = bundle_home.join("Contents");
-                path.push(self.architecture.vst_arch());
-                path.push(self.original_module_name());
+    pub fn target_module_name(&self) -> PathBuf {
+        Path::new(self.original_module_name()).with_extension("vst3")
+    }
 
-                path
-            }
-        }
+    /// Get the path to the actual `.vst3` module file.
+    pub fn original_module_path(&self) -> &Path {
+        &self.module_path
     }
 
     /// If this was a VST 3.6.10 style bundle, then return the path to the `Resources` directory if
@@ -263,8 +260,8 @@ impl Vst3Module {
         match &self.subdirectory {
             Some(directory) => yabridge_vst3_home()
                 .join(directory)
-                .join(self.original_module_name()),
-            None => yabridge_vst3_home().join(self.original_module_name()),
+                .join(self.target_module_name()),
+            None => yabridge_vst3_home().join(self.target_module_name()),
         }
     }
 
@@ -305,7 +302,7 @@ impl Vst3Module {
         let mut path = self.target_bundle_home();
         path.push("Contents");
         path.push(self.architecture.vst_arch());
-        path.push(self.original_module_name());
+        path.push(self.target_module_name());
         path
     }
 
@@ -532,7 +529,11 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
             )
         }
 
-        match path.extension().and_then(|os| os.to_str()) {
+        let extension = path
+            .extension()
+            .and_then(|os| os.to_str())
+            .map(str::to_ascii_lowercase);
+        match extension.as_deref() {
             Some("dll") => {
                 let subdirectory = path
                     .parent()
@@ -556,7 +557,7 @@ pub fn index(directory: &Path, blacklist: &HashSet<&Path>) -> SearchIndex {
                     .map(|p| p.to_owned());
                 clap_files.push((path, subdirectory));
             }
-            Some("so") => {
+            Some("so") if path.extension().is_some_and(|os| os == "so") => {
                 if path.is_symlink() {
                     so_files.push(NativeFile::Symlink(path));
                 } else {
@@ -648,29 +649,24 @@ impl SearchIndex {
                     // bundle or a legacy `.vst3` DLL file. A WIndows VST3 bundle contains at least
                     // `<plugin_name>.vst3/Contents/<architecture_string>/<plugin_name>.vst3`, so
                     // we'll just go up a few directories and then reconstruct that bundle.
-                    let module_name = module_path.file_name();
                     let bundle_root = module_path
                         .parent()
+                        .filter(|arch_dir| arch_dir.ends_with(architecture.vst_arch()))
                         .and_then(|arch_dir| arch_dir.parent())
-                        .and_then(|contents_dir| contents_dir.parent());
-                    let module_is_in_bundle = bundle_root
-                        .and_then(|bundle_root| bundle_root.parent())
-                        .zip(module_name)
-                        .map(|(path, module_name)| {
-                            // Now reconstruct the path to the original file again as if it were in
-                            // a bundle
-                            let mut reconstructed_path = path.join(module_name);
-                            reconstructed_path.push("Contents");
-                            reconstructed_path.push(architecture.vst_arch());
-                            reconstructed_path.push(module_name);
+                        .filter(|contents_dir| contents_dir.ends_with("Contents"))
+                        .and_then(|contents_dir| contents_dir.parent())
+                        .filter(|bundle_root| {
+                            bundle_root
+                                .file_name()
+                                .zip(module_path.file_name())
+                                .is_some_and(|(bundle_name, module_name)| {
+                                    bundle_name.eq_ignore_ascii_case(module_name)
+                                })
+                        });
 
-                            reconstructed_path.exists()
-                        })
-                        .unwrap_or(false);
-
-                    let (module, subdirectory) = if module_is_in_bundle {
+                    let (module, subdirectory) = if let Some(bundle_root) = bundle_root {
                         (
-                            Vst3ModuleType::Bundle(bundle_root.unwrap().to_owned()),
+                            Vst3ModuleType::Bundle(bundle_root.to_owned()),
                             // The subdirectory should be relative to the bundle, not to the .vst3
                             // file inside of the bundle. The latter is what we get from the index
                             // function since it only considers regular files and symlinks.
@@ -692,11 +688,12 @@ impl SearchIndex {
                             }),
                         )
                     } else {
-                        (Vst3ModuleType::Legacy(module_path), subdirectory)
+                        (Vst3ModuleType::Legacy(module_path.clone()), subdirectory)
                     };
 
                     Ok(Ok(Vst3Module {
                         module,
+                        module_path,
                         architecture,
                         subdirectory,
                     }))
@@ -776,5 +773,64 @@ impl SearchIndex {
             skipped_files,
             so_files: self.so_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vst3_module(module: Vst3ModuleType, module_path: &str) -> Vst3Module {
+        Vst3Module {
+            module,
+            module_path: PathBuf::from(module_path),
+            architecture: LibArchitecture::Lib64,
+            subdirectory: None,
+        }
+    }
+
+    #[test]
+    fn index_ignores_extension_case() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            "a.dll", "B.DLL", "C.Vst3", "D.CLAP", "e.so", "F.SO", "g.txt",
+        ] {
+            std::fs::write(root.path().join(name), "").unwrap();
+        }
+
+        let index = index(root.path(), &HashSet::new());
+
+        assert_eq!(index.dll_files.len(), 2);
+        assert_eq!(index.vst3_files.len(), 1);
+        assert_eq!(index.clap_files.len(), 1);
+        assert_eq!(index.so_files.len(), 1);
+    }
+
+    #[test]
+    fn targets_use_lowercase_extensions() {
+        let vst2 = Vst2Plugin {
+            path: PathBuf::from("/plugins/Foo 1.5.DLL"),
+            architecture: LibArchitecture::Lib64,
+            subdirectory: None,
+        };
+        let clap = ClapPlugin {
+            path: PathBuf::from("/plugins/Foo.CLAP"),
+            architecture: LibArchitecture::Lib64,
+            subdirectory: None,
+        };
+        let vst3 = vst3_module(
+            Vst3ModuleType::Legacy(PathBuf::from("/plugins/Foo.VST3")),
+            "/plugins/Foo.VST3",
+        );
+
+        assert!(vst2.centralized_windows_target().ends_with("Foo 1.5.dll"));
+        assert!(vst2.centralized_native_target().ends_with("Foo 1.5.so"));
+        assert!(clap.native_target().ends_with("Foo.clap"));
+        assert!(vst3.target_bundle_home().ends_with("Foo.vst3"));
+        assert!(
+            vst3.target_windows_module_path()
+                .ends_with("Foo.vst3/Contents/x86_64-win/Foo.vst3")
+        );
+        assert_eq!(vst3.original_module_path(), Path::new("/plugins/Foo.VST3"));
     }
 }
